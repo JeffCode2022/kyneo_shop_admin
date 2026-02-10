@@ -1,11 +1,7 @@
-import dotenv from "dotenv";
-dotenv.config();
-
+import { envs } from "./config/env";
 import app from "./app";
 
-const PORT = process.env.PORT || 3000;
-
-app.listen(PORT, ()=>{
-    console.log(`✅ Servidor corriendo en http://localhost:${PORT}`);
-    console.log(`🚀 Modo: ${process.env.NODE_ENV || 'development'}`);
+app.listen(envs.PORT, ()=>{
+    console.log(`✅ Servidor corriendo en http://localhost:${envs.PORT}`);
+    console.log(`🚀 Modo: ${envs.NODE_ENV}`);
 })

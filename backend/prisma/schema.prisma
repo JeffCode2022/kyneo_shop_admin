@@ -13,15 +13,383 @@ datasource db {
   provider = "postgresql"
 }
 
-// Modelo de Usuario (Best Practice: usar UUID para IDs)
+// =====================================================
+// 1. USUARIOS Y AUTENTICACIÓN
+// =====================================================
+
+enum Role {
+  USER
+  ADMIN
+}
+
 model User {
-  id        String   @id @default(uuid()) // ID único y seguro
+  id        String   @id @default(uuid())
   email     String   @unique
-  password  String   // Aquí guardaremos el hash, nunca texto plano
+  password  String
   fullName  String?
-  role      String   @default("USER") // Para manejar roles (ADMIN, USER)
-  isActive  Boolean  @default(true)   // Soft delete (nunca borres datos reales)
-  
+  phone     String?
+  role      Role     @default(USER) // Ahora usa el enum correctamente
+
+  // Relaciones
+  addresses Address[]
+  orders    Order[]
+  cart      Cart?
+  reviews   Review[]
+  wishlist  Wishlist[]
+
+  isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+model Address {
+  id          String  @id @default(uuid())
+  label       String  @default("Casa") // "Casa", "Trabajo", "Taller"
+  fullName    String  // Nombre de quien recibe
+  phone       String
+  street      String
+  number      String
+  apartment   String? // Piso/dpto (opcional)
+  city        String
+  state       String  // Departamento/Provincia
+  zipCode     String
+  reference   String? // "Frente al parque", "Puerta azul"
+  isDefault   Boolean @default(false)
+
+  userId      String
+  user        User    @relation(fields: [userId], references: [id])
+  orders      Order[] // Pedidos enviados a esta dirección
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// =====================================================
+// 2. CATÁLOGO DE PRODUCTOS
+// =====================================================
+
+model Category {
+  id        String     @id @default(uuid())
+  name      String     @unique
+  slug      String     @unique
+  image     String?
+  
+  // Auto-relación para subcategorías (Motor → Filtros → Filtro de aceite)
+  parentId  String?
+  parent    Category?  @relation("CategoryTree", fields: [parentId], references: [id])
+  children  Category[] @relation("CategoryTree")
+
+  products  Product[]
+
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
+
+model Brand {
+  id       String    @id @default(uuid())
+  name     String    @unique  // Bosch, Denso, NGK, Mann, etc.
+  slug     String    @unique
+  logo     String?
+  products Product[]
+
+  createdAt DateTime @default(now())
+}
+
+model Product {
+  id          String   @id @default(uuid())
+  name        String
+  slug        String   @unique
+  description String   @db.Text
+  sku         String   @unique
+  partNumber  String?  // Número de parte del fabricante (OEM)
+
+  // Precios y Stock
+  price       Decimal  @db.Decimal(10, 2)
+  salePrice   Decimal? @db.Decimal(10, 2)
+  costPrice   Decimal? @db.Decimal(10, 2) // Costo real (solo visible para admin)
+  stock       Int      @default(0)
+  lowStockAt  Int      @default(5) // Alerta cuando stock < este valor
+  
+  // Peso y dimensiones (para calcular envío)
+  weight      Decimal? @db.Decimal(8, 2) // en gramos
+  
+  images      String[]
+
+  // Relaciones
+  categoryId  String
+  category    Category @relation(fields: [categoryId], references: [id])
+  brandId     String
+  brand       Brand    @relation(fields: [brandId], references: [id])
+
+  vehicles    ProductVehicle[] // Compatibilidad vehicular
+  orderItems  OrderItem[]
+  cartItems   CartItem[]
+  reviews     Review[]
+  wishlist    Wishlist[]
+
+  isFeatured  Boolean  @default(false) // Producto destacado en home
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// =====================================================
+// 3. COMPATIBILIDAD VEHICULAR (Clave para repuestos)
+// =====================================================
+
+model Vehicle {
+  id       String  @id @default(uuid())
+  make     String  // Toyota, Honda, Nissan
+  model    String  // Corolla, Civic, Sentra
+  year     Int     // 2024
+  engine   String? // "1.8L", "2.0 Turbo"
+
+  products ProductVehicle[]
+
+  @@unique([make, model, year, engine]) // No duplicar combinaciones
+
+  createdAt DateTime @default(now())
+}
+
+// Tabla intermedia: qué producto es compatible con qué vehículo
+model ProductVehicle {
+  id        String  @id @default(uuid())
+  
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  
+  vehicleId String
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, vehicleId]) // Sin duplicados
+}
+
+// =====================================================
+// 4. CARRITO DE COMPRAS
+// =====================================================
+
+model Cart {
+  id     String     @id @default(uuid())
+  
+  userId String     @unique // Un carrito por usuario
+  user   User       @relation(fields: [userId], references: [id])
+  
+  items  CartItem[]
+
+  updatedAt DateTime @updatedAt
+}
+
+model CartItem {
+  id       String  @id @default(uuid())
+  quantity Int     @default(1)
+
+  cartId    String
+  cart      Cart    @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  
+  productId String
+  product   Product @relation(fields: [productId], references: [id])
+
+  @@unique([cartId, productId]) // Un producto no se repite, se suma quantity
+}
+
+// =====================================================
+// 5. PEDIDOS Y VENTAS
+// =====================================================
+
+enum OrderStatus {
+  PENDING    // Creado, esperando pago
+  PAID       // Pago confirmado
+  PROCESSING // Preparando el pedido
+  SHIPPED    // Enviado
+  DELIVERED  // Entregado
+  CANCELLED  // Cancelado
+}
+
+model Order {
+  id            String      @id @default(uuid())
+  orderNumber   String      @unique @default(uuid()) // Código legible para el cliente
+  
+  // Montos
+  subtotal      Decimal     @db.Decimal(10, 2)
+  shippingCost  Decimal     @db.Decimal(10, 2) @default(0)
+  discount      Decimal     @db.Decimal(10, 2) @default(0)
+  total         Decimal     @db.Decimal(10, 2)
+  
+  status        OrderStatus @default(PENDING)
+  notes         String?     // Notas del cliente: "Dejar en portería"
+  
+  // Relaciones
+  userId        String
+  user          User        @relation(fields: [userId], references: [id])
+  
+  addressId     String
+  address       Address     @relation(fields: [addressId], references: [id])
+  
+  couponId      String?
+  coupon        Coupon?     @relation(fields: [couponId], references: [id])
+  
+  items         OrderItem[]
+  payment       Payment?
+  shipping      Shipping?
+
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+}
+
+model OrderItem {
+  id        String  @id @default(uuid())
+  quantity  Int
+  price     Decimal @db.Decimal(10, 2) // Precio congelado al momento de comprar
+  
+  orderId   String
+  order     Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  
+  productId String
+  product   Product @relation(fields: [productId], references: [id])
+}
+
+// =====================================================
+// 6. PAGOS
+// =====================================================
+
+enum PaymentMethod {
+  CARD           // Tarjeta de crédito/débito
+  BANK_TRANSFER  // Transferencia bancaria
+  CASH_ON_DELIVERY
+  MERCADO_PAGO
+  PAYPAL
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+model Payment {
+  id            String        @id @default(uuid())
+  method        PaymentMethod
+  status        PaymentStatus @default(PENDING)
+  amount        Decimal       @db.Decimal(10, 2)
+  transactionId String?       // ID del gateway (Stripe, MercadoPago, etc.)
+  gatewayData   Json?         // Respuesta raw del gateway para debug
+
+  orderId       String        @unique
+  order         Order         @relation(fields: [orderId], references: [id])
+
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+}
+
+// =====================================================
+// 7. ENVÍOS
+// =====================================================
+
+enum ShippingStatus {
+  PREPARING
+  SHIPPED
+  IN_TRANSIT
+  DELIVERED
+  RETURNED
+}
+
+model Shipping {
+  id              String         @id @default(uuid())
+  carrier         String?        // "Olva Courier", "Shalom", etc.
+  trackingNumber  String?
+  status          ShippingStatus @default(PREPARING)
+  shippingCost    Decimal        @db.Decimal(10, 2)
+  estimatedDate   DateTime?      // Fecha estimada de entrega
+
+  orderId         String         @unique
+  order           Order          @relation(fields: [orderId], references: [id])
+
+  shippedAt       DateTime?
+  deliveredAt     DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+}
+
+// =====================================================
+// 8. CUPONES Y DESCUENTOS
+// =====================================================
+
+enum DiscountType {
+  PERCENTAGE // 20% de descuento
+  FIXED      // S/. 50 de descuento
+}
+
+model Coupon {
+  id            String       @id @default(uuid())
+  code          String       @unique // "PROMO20", "NAVIDAD2026"
+  description   String?
+  type          DiscountType
+  value         Decimal      @db.Decimal(10, 2) // 20 (%) o 50.00 (soles)
+  
+  minPurchase   Decimal?     @db.Decimal(10, 2) // Monto mínimo de compra
+  maxUses       Int?         // Usos máximos totales (null = ilimitado)
+  usedCount     Int          @default(0)
+  
+  startsAt      DateTime
+  expiresAt     DateTime
+  
+  orders        Order[]
+
+  isActive      Boolean      @default(true)
+  createdAt     DateTime     @default(now())
+}
+
+// =====================================================
+// 9. BANNERS PROMOCIONALES (Home page)
+// =====================================================
+
+model Banner {
+  id          String   @id @default(uuid())
+  title       String
+  subtitle    String?
+  image       String   // URL de la imagen
+  link        String?  // A dónde redirige al hacer click
+  position    Int      @default(0) // Orden de aparición
+  
+  startsAt    DateTime?
+  expiresAt   DateTime?
+
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+}
+
+// =====================================================
+// 10. RESEÑAS Y FAVORITOS
+// =====================================================
+
+model Review {
+  id        String  @id @default(uuid())
+  rating    Int     // 1 a 5
+  comment   String? @db.Text
+  
+  userId    String
+  user      User    @relation(fields: [userId], references: [id])
+  
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, productId]) // Un review por usuario por producto
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Wishlist {
+  id        String @id @default(uuid())
+
+  userId    String
+  user      User    @relation(fields: [userId], references: [id])
+  
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, productId]) // No duplicar favoritos
+
+  createdAt DateTime @default(now())
 }

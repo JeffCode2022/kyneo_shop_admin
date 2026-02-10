@@ -1,23 +1,23 @@
-import {Request, Response } from "express";
-
+import { Request, Response, NextFunction } from "express";
 import { AuthService } from "../services/auth.service";
 
 export class AuthController {
 
-    static async register (req: Request, res: Response){
+    static async register(req: Request, res: Response, next: NextFunction) {
         try {
             const user = await AuthService.registerUser(req.body);
             res.status(201).json(user);
+        } catch (error) {
+            next(error); // Delega al middleware global de errores
+        }
+    }
 
-        }catch (error: any) {
-            console.error("❌ Error en register:", error);
-            if (error.message === "El usuario ya existe"){
-                res.status(409).json({ message: error.message });
-            }else {
-
-                res.status(500).json({ message: "Error interno del servidor" });
-            }
-
+    static async login(req: Request, res: Response, next: NextFunction) {
+        try {
+            const result = await AuthService.loginUser(req.body);
+            res.json(result);
+        } catch (error) {
+            next(error); // Delega al middleware global de errores
         }
     }
 }
